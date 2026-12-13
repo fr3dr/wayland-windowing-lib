@@ -4,8 +4,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-struct wwl_state;
-
 enum wwl_render_mode {
     WWL_MODE_SOFTWARE,
     WWL_MODE_OPENGL
@@ -272,41 +270,41 @@ enum key_state {
     MAX_KEY_COUNT,
 };
 
-struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int height, const char *title);
-int wwl_update(struct wwl_state *state);
-void wwl_update_end(struct wwl_state *state);
-void wwl_close(struct wwl_state *state);
+bool wwl_init(enum wwl_render_mode render_mode, int width, int height, const char *title);
+int wwl_update();
+void wwl_update_end();
+void wwl_close();
 
 void wwl_gl_get_proc_address(const char *name);
 
-void wwl_set_fps(struct wwl_state *state, int fps);
-double wwl_get_deltatime(struct wwl_state *state);
-void wwl_set_min_size(struct wwl_state *state, int32_t width, int32_t height);
-void wwl_set_max_size(struct wwl_state *state, int32_t width, int32_t height);
-void wwl_set_title(struct wwl_state *state, const char *title);
+void wwl_set_fps(int fps);
+double wwl_get_deltatime();
+void wwl_set_min_size(int32_t width, int32_t height);
+void wwl_set_max_size(int32_t width, int32_t height);
+void wwl_set_title(const char *title);
 
 typedef void (*wwl_resize_callback_t)(int32_t width, int32_t height);
-void wwl_set_resize_callback(struct wwl_state *state, wwl_resize_callback_t callback);
+void wwl_set_resize_callback(wwl_resize_callback_t callback);
 
-void wwl_clear_background(struct wwl_state *state, uint32_t color);
-void wwl_draw_pixel(struct wwl_state *state, int x, int y, uint32_t pixel);
-void wwl_draw_rect(struct wwl_state *state, int x, int y, int width, int height, uint32_t color);
+void wwl_clear_background(uint32_t color);
+void wwl_draw_pixel(int x, int y, uint32_t pixel);
+void wwl_draw_rect(int x, int y, int width, int height, uint32_t color);
 
-void wwl_set_cursor(struct wwl_state *state, const char *cursor);
-void wwl_lock_cursor(struct wwl_state *state);
-void wwl_unlock_cursor(struct wwl_state *state);
-double wwl_get_mouse_x(struct wwl_state *state);
-double wwl_get_mouse_y(struct wwl_state *state);
-double wwl_get_mouse_motion_x(struct wwl_state *state);
-double wwl_get_mouse_motion_y(struct wwl_state *state);
-double wwl_get_mouse_scroll_x(struct wwl_state *state);
-double wwl_get_mouse_scroll_y(struct wwl_state *state);
-bool wwl_is_button_pressed(struct wwl_state *state, uint32_t button);
-bool wwl_is_button_down(struct wwl_state *state, uint32_t button);
-bool wwl_is_button_released(struct wwl_state *state, uint32_t button);
+void wwl_set_cursor(const char *cursor);
+void wwl_lock_cursor();
+void wwl_unlock_cursor();
+double wwl_get_mouse_x();
+double wwl_get_mouse_y();
+double wwl_get_mouse_motion_x();
+double wwl_get_mouse_motion_y();
+double wwl_get_mouse_scroll_x();
+double wwl_get_mouse_scroll_y();
+bool wwl_is_button_pressed(uint32_t button);
+bool wwl_is_button_down(uint32_t button);
+bool wwl_is_button_released(uint32_t button);
 
-bool wwl_is_key_pressed(struct wwl_state *state, uint32_t key);
-bool wwl_is_key_down(struct wwl_state *state, uint32_t key);
-bool wwl_is_key_released(struct wwl_state *state, uint32_t key);
+bool wwl_is_key_pressed(uint32_t key);
+bool wwl_is_key_down(uint32_t key);
+bool wwl_is_key_released(uint32_t key);
 
 #endif /* ifndef WWL_H */

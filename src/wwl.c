@@ -95,6 +95,7 @@ struct wwl_state {
     struct wl_keyboard *wl_keyboard;
 
     // library state
+    bool initialized;
     bool running;
     enum wwl_render_mode render_mode;
     int32_t width, height;
@@ -135,6 +136,8 @@ struct wwl_state {
     bool previous_key_states[MAX_KEY_COUNT];
 };
 
+struct wwl_state STATE = {0};
+
 static int create_shm_file(size_t size) {
     char name[] = "/wwl_shm-XXXXXX";
     struct timespec ts;
@@ -161,15 +164,15 @@ static int create_shm_file(size_t size) {
     return fd;
 }
 
-static void commit_frame(struct wwl_state *state) {
-    if (state->render_mode == WWL_MODE_SOFTWARE) {
-        memcpy(state->shm_data, state->draw_buffer, state->shm_size);
+static void commit_frame() {
+    if (STATE.render_mode == WWL_MODE_SOFTWARE) {
+        memcpy(STATE.shm_data, STATE.draw_buffer, STATE.shm_size);
 
-        wl_surface_attach(state->wl_surface, state->wl_buffer, 0, 0);
-        wl_surface_damage(state->wl_surface, 0, 0, INT32_MAX, INT32_MAX);
-        wl_surface_commit(state->wl_surface);
-    } else if (state->render_mode == WWL_MODE_OPENGL) {
-        eglSwapBuffers(state->egl_display, state->egl_surface);
+        wl_surface_attach(STATE.wl_surface, STATE.wl_buffer, 0, 0);
+        wl_surface_damage(STATE.wl_surface, 0, 0, INT32_MAX, INT32_MAX);
+        wl_surface_commit(STATE.wl_surface);
+    } else if (STATE.render_mode == WWL_MODE_OPENGL) {
+        eglSwapBuffers(STATE.egl_display, STATE.egl_surface);
     }
 }
 
@@ -182,46 +185,45 @@ const struct xdg_wm_base_listener xdg_wm_base_listener = {
 };
 
 static void xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32_t serial) {
-    struct wwl_state *state = data;
     // fprintf(stderr, "xdg surface configure\n");
     xdg_surface_ack_configure(xdg_surface, serial);
 
-    if (state->toplevel_configure_event.resizing) {
-        state->width = state->toplevel_configure_event.width;
-        state->height = state->toplevel_configure_event.height;
+    if (STATE.toplevel_configure_event.resizing) {
+        STATE.width = STATE.toplevel_configure_event.width;
+        STATE.height = STATE.toplevel_configure_event.height;
 
-        if (state->render_mode == WWL_MODE_SOFTWARE) {
-            state->stride = state->width * 4;
+        if (STATE.render_mode == WWL_MODE_SOFTWARE) {
+            STATE.stride = STATE.width * 4;
 
-            munmap(state->shm_data, state->shm_size);
-            state->shm_size = state->stride * state->height;
+            munmap(STATE.shm_data, STATE.shm_size);
+            STATE.shm_size = STATE.stride * STATE.height;
 
-            close(state->shm_fd);
-            state->shm_fd = create_shm_file(state->shm_size);
-            state->shm_data = mmap(NULL, state->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, state->shm_fd, 0);
-            if (state->shm_data == MAP_FAILED) {
-                fprintf(stderr, "[ERROR] failed to map shm data. fd: (%d)\n", state->shm_fd);
+            close(STATE.shm_fd);
+            STATE.shm_fd = create_shm_file(STATE.shm_size);
+            STATE.shm_data = mmap(NULL, STATE.shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, STATE.shm_fd, 0);
+            if (STATE.shm_data == MAP_FAILED) {
+                fprintf(stderr, "[ERROR] failed to map shm data. fd: (%d)\n", STATE.shm_fd);
                 exit(errno);
             }
 
-            wl_buffer_destroy(state->wl_buffer);
-            wl_shm_pool_destroy(state->wl_shm_pool);
-            state->wl_shm_pool = wl_shm_create_pool(state->wl_shm, state->shm_fd, state->shm_size);
-            state->wl_buffer = wl_shm_pool_create_buffer(state->wl_shm_pool, 0, state->width, state->height, state->stride, WL_SHM_FORMAT_ARGB8888);
+            wl_buffer_destroy(STATE.wl_buffer);
+            wl_shm_pool_destroy(STATE.wl_shm_pool);
+            STATE.wl_shm_pool = wl_shm_create_pool(STATE.wl_shm, STATE.shm_fd, STATE.shm_size);
+            STATE.wl_buffer = wl_shm_pool_create_buffer(STATE.wl_shm_pool, 0, STATE.width, STATE.height, STATE.stride, WL_SHM_FORMAT_ARGB8888);
 
-            state->draw_buffer = realloc(state->draw_buffer, state->shm_size);
-        } else if (state->render_mode == WWL_MODE_OPENGL) {
-            wl_egl_window_resize(state->wl_egl_window, state->width, state->height, 0, 0);
+            STATE.draw_buffer = realloc(STATE.draw_buffer, STATE.shm_size);
+        } else if (STATE.render_mode == WWL_MODE_OPENGL) {
+            wl_egl_window_resize(STATE.wl_egl_window, STATE.width, STATE.height, 0, 0);
         }
 
-        xdg_surface_set_window_geometry(state->xdg_surface, 0, 0, state->width, state->height);
+        xdg_surface_set_window_geometry(STATE.xdg_surface, 0, 0, STATE.width, STATE.height);
 
-        if (state->resize_callback_func) {
-            state->resize_callback_func(state->width, state->height);
+        if (STATE.resize_callback_func) {
+            STATE.resize_callback_func(STATE.width, STATE.height);
         }
     }
 
-    memset(&state->toplevel_configure_event, 0, sizeof(state->toplevel_configure_event));
+    memset(&STATE.toplevel_configure_event, 0, sizeof(STATE.toplevel_configure_event));
 }
 
 const struct xdg_surface_listener xdg_surface_listener = {
@@ -229,28 +231,25 @@ const struct xdg_surface_listener xdg_surface_listener = {
 };
 
 static void xdg_toplevel_close(void *data, struct xdg_toplevel *xdg_toplevel) {
-    struct wwl_state *state = data;
-    state->running = false;
+    STATE.running = false;
 }
 
 static void xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel, int32_t width, int32_t height, struct wl_array *states) {
-    struct wwl_state *state = data;
-
     enum xdg_toplevel_state *s;
     wl_array_for_each(s, states) {
         if (*s == XDG_TOPLEVEL_STATE_RESIZING) {
-            state->toplevel_configure_event.resizing = true;
+            STATE.toplevel_configure_event.resizing = true;
         }
     }
 
     if (width > 0 && height > 0) {
-        if (width != state->width || height != state->height) {
-            state->toplevel_configure_event.resizing = true;
+        if (width != STATE.width || height != STATE.height) {
+            STATE.toplevel_configure_event.resizing = true;
         }
     }
 
-    state->toplevel_configure_event.width = width;
-    state->toplevel_configure_event.height = height;
+    STATE.toplevel_configure_event.width = width;
+    STATE.toplevel_configure_event.height = height;
 }
 
 static void xdg_toplevel_configure_bounds(void *data, struct xdg_toplevel *xdg_toplevel, int32_t width, int32_t height) {
@@ -267,142 +266,129 @@ const struct xdg_toplevel_listener xdg_toplevel_listener = {
 };
 
 static void wl_pointer_enter(void *data, struct wl_pointer *wl_pointer, uint32_t serial, struct wl_surface *surface, wl_fixed_t surface_x, wl_fixed_t surface_y) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_ENTER;
-    state->pointer_event.serial = serial;
-    state->pointer_event.surface_x = surface_x;
-    state->pointer_event.surface_y = surface_y;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_ENTER;
+    STATE.pointer_event.serial = serial;
+    STATE.pointer_event.surface_x = surface_x;
+    STATE.pointer_event.surface_y = surface_y;
 }
 
 static void wl_pointer_leave(void *data, struct wl_pointer *wl_pointer, uint32_t serial, struct wl_surface *surface) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_LEAVE;
-    state->pointer_event.serial = serial;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_LEAVE;
+    STATE.pointer_event.serial = serial;
 }
 
 static void wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time, wl_fixed_t surface_x, wl_fixed_t surface_y) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_MOTION;
-    state->pointer_event.time = time;
-    state->pointer_event.surface_x = surface_x;
-    state->pointer_event.surface_y = surface_y;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_MOTION;
+    STATE.pointer_event.time = time;
+    STATE.pointer_event.surface_x = surface_x;
+    STATE.pointer_event.surface_y = surface_y;
 }
 
 static void wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t button_state) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_BUTTON;
-    state->pointer_event.time = time;
-    state->pointer_event.button = button;
-    state->pointer_event.button_state = button_state;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_BUTTON;
+    STATE.pointer_event.time = time;
+    STATE.pointer_event.button = button;
+    STATE.pointer_event.button_state = button_state;
 }
 
 static void wl_pointer_axis(void *data, struct wl_pointer *wl_pointer, uint32_t time, uint32_t axis, wl_fixed_t value) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS;
-    state->pointer_event.time = time;
-    state->pointer_event.axis[axis].valid = true;
-    state->pointer_event.axis[axis].value = value;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS;
+    STATE.pointer_event.time = time;
+    STATE.pointer_event.axis[axis].valid = true;
+    STATE.pointer_event.axis[axis].value = value;
 }
 
 static void wl_pointer_axis_source(void *data, struct wl_pointer *wl_pointer, uint32_t axis_source) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS_SOURCE;
-    state->pointer_event.axis_source = axis_source;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS_SOURCE;
+    STATE.pointer_event.axis_source = axis_source;
 }
 
 static void wl_pointer_axis_stop(void *data, struct wl_pointer *wl_pointer, uint32_t time, uint32_t axis) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS_STOP;
-    state->pointer_event.time = time;
-    state->pointer_event.axis[axis].valid = true;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS_STOP;
+    STATE.pointer_event.time = time;
+    STATE.pointer_event.axis[axis].valid = true;
 }
 
 static void wl_pointer_axis_discrete(void *data, struct wl_pointer *wl_pointer, uint32_t axis, int32_t discrete) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS_DISCRETE;
-    state->pointer_event.axis[axis].valid = true;
-    state->pointer_event.axis[axis].discrete = discrete;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS_DISCRETE;
+    STATE.pointer_event.axis[axis].valid = true;
+    STATE.pointer_event.axis[axis].discrete = discrete;
 }
 
 static void wl_pointer_axis_value120(void *data, struct wl_pointer *wl_pointer, uint32_t axis, int32_t value120) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS_VALUE120;
-    state->pointer_event.axis[axis].valid = true;
-    state->pointer_event.axis[axis].value120 = value120;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS_VALUE120;
+    STATE.pointer_event.axis[axis].valid = true;
+    STATE.pointer_event.axis[axis].value120 = value120;
 }
 
 static void wl_pointer_axis_relative_direction(void *data, struct wl_pointer *wl_pointer, uint32_t axis, uint32_t direction) {
-    struct wwl_state *state = data;
-    state->pointer_event.event_mask |= POINTER_EVENT_AXIS_DIRECTION;
-    state->pointer_event.axis[axis].valid = true;
-    state->pointer_event.axis[axis].direction = direction;
+    STATE.pointer_event.event_mask |= POINTER_EVENT_AXIS_DIRECTION;
+    STATE.pointer_event.axis[axis].valid = true;
+    STATE.pointer_event.axis[axis].direction = direction;
 }
 
 static void wl_pointer_frame(void *data, struct wl_pointer *wl_pointer) {
-    struct wwl_state *state = data;
-    struct pointer_event *event = &state->pointer_event;
+    struct pointer_event *event = &STATE.pointer_event;
 
     if (event->event_mask & POINTER_EVENT_ENTER) {
-        state->pointer_active = true;
-        state->pointer_serial = event->serial;
-        wl_pointer_set_cursor(state->wl_pointer, state->pointer_serial, state->cursor_surface, state->cursor_hotspot_x, state->cursor_hotspot_y);
+        STATE.pointer_active = true;
+        STATE.pointer_serial = event->serial;
+        wl_pointer_set_cursor(STATE.wl_pointer, STATE.pointer_serial, STATE.cursor_surface, STATE.cursor_hotspot_x, STATE.cursor_hotspot_y);
     }
 
     if (event->event_mask & POINTER_EVENT_LEAVE) {
-        state->pointer_active = false;
+        STATE.pointer_active = false;
     }
 
     if (event->event_mask & POINTER_EVENT_MOTION) {
-        state->mouse_x = wl_fixed_to_double(event->surface_x);
-        state->mouse_y = wl_fixed_to_double(event->surface_y);
+        STATE.mouse_x = wl_fixed_to_double(event->surface_x);
+        STATE.mouse_y = wl_fixed_to_double(event->surface_y);
     }
 
     if (event->event_mask & POINTER_EVENT_AXIS) {
         if (event->axis[1].valid) {
-            state->mouse_scroll_x += wl_fixed_to_double(event->axis[1].value);
+            STATE.mouse_scroll_x += wl_fixed_to_double(event->axis[1].value);
         }
         if (event->axis[0].valid) {
-            state->mouse_scroll_y += wl_fixed_to_double(event->axis[0].value);
+            STATE.mouse_scroll_y += wl_fixed_to_double(event->axis[0].value);
         }
     }
 
     if (event->event_mask & POINTER_EVENT_BUTTON) {
         if (event->button_state == WL_POINTER_BUTTON_STATE_PRESSED) {
             if (event->button == BTN_LEFT) {
-                state->mouse_button_state |= MOUSE_BTN_LEFT;
+                STATE.mouse_button_state |= MOUSE_BTN_LEFT;
             } else if (event->button == BTN_RIGHT) {
-                state->mouse_button_state |= MOUSE_BTN_RIGHT;
+                STATE.mouse_button_state |= MOUSE_BTN_RIGHT;
             } else if (event->button == BTN_MIDDLE) {
-                state->mouse_button_state |= MOUSE_BTN_MIDDLE;
+                STATE.mouse_button_state |= MOUSE_BTN_MIDDLE;
             } else if (event->button == BTN_SIDE) {
-                state->mouse_button_state |= MOUSE_BTN_SIDE;
+                STATE.mouse_button_state |= MOUSE_BTN_SIDE;
             } else if (event->button == BTN_EXTRA) {
-                state->mouse_button_state |= MOUSE_BTN_EXTRA;
+                STATE.mouse_button_state |= MOUSE_BTN_EXTRA;
             }
         } else if (event->button_state == WL_POINTER_BUTTON_STATE_RELEASED) {
             if (event->button == BTN_LEFT) {
-                state->mouse_button_state &= ~MOUSE_BTN_LEFT;
+                STATE.mouse_button_state &= ~MOUSE_BTN_LEFT;
             } else if (event->button == BTN_RIGHT) {
-                state->mouse_button_state &= ~MOUSE_BTN_RIGHT;
+                STATE.mouse_button_state &= ~MOUSE_BTN_RIGHT;
             } else if (event->button == BTN_MIDDLE) {
-                state->mouse_button_state &= ~MOUSE_BTN_MIDDLE;
+                STATE.mouse_button_state &= ~MOUSE_BTN_MIDDLE;
             } else if (event->button == BTN_SIDE) {
-                state->mouse_button_state &= ~MOUSE_BTN_SIDE;
+                STATE.mouse_button_state &= ~MOUSE_BTN_SIDE;
             } else if (event->button == BTN_EXTRA) {
-                state->mouse_button_state &= ~MOUSE_BTN_EXTRA;
+                STATE.mouse_button_state &= ~MOUSE_BTN_EXTRA;
             }
         }
-        // printf("mouse button state: %08b\n", state->mouse_button_state);
+        // printf("mouse button state: %08b\n", STATE.mouse_button_state);
     }
 
     memset(event, 0, sizeof(*event));
 }
 
 static void zwp_relative_pointer_relative_motion(void *data, struct zwp_relative_pointer_v1 *zwp_relative_pointer, uint32_t utime_hi, uint32_t utime_lo, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel) {
-    struct wwl_state *state = data;
-
-    state->mouse_motion_x += wl_fixed_to_double(dx);
-    state->mouse_motion_y += wl_fixed_to_double(dy);
+    STATE.mouse_motion_x += wl_fixed_to_double(dx);
+    STATE.mouse_motion_y += wl_fixed_to_double(dy);
 }
 
 const struct zwp_relative_pointer_v1_listener zwp_relative_pointer_listener = {
@@ -433,13 +419,11 @@ void wl_keyboard_leave(void *data, struct wl_keyboard *wl_keyboard, uint32_t ser
 }
 
 void wl_keyboard_key(void *data, struct wl_keyboard *wl_keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t key_state) {
-    struct wwl_state *state = data;
-
     assert(key < MAX_KEY_COUNT);
     if (key_state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-        state->key_states[key] = true;
+        STATE.key_states[key] = true;
     } else if (key_state == WL_KEYBOARD_KEY_STATE_RELEASED) {
-        state->key_states[key] = false;
+        STATE.key_states[key] = false;
     }
 }
 
@@ -459,28 +443,26 @@ const struct wl_keyboard_listener wl_keyboard_listener = {
 };
 
 static void wl_seat_capabilities(void *data, struct wl_seat *wl_seat, uint32_t capabilities) {
-    struct wwl_state *state = data;
-
     bool has_pointer = capabilities & WL_SEAT_CAPABILITY_POINTER;
-    if (has_pointer && state->wl_pointer == NULL) {
-        state->wl_pointer = wl_seat_get_pointer(wl_seat);
-        wl_pointer_add_listener(state->wl_pointer, &wl_pointer_listener, state);
-        state->zwp_relative_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(state->relative_pointer_manager, state->wl_pointer);
-        zwp_relative_pointer_v1_add_listener(state->zwp_relative_pointer, &zwp_relative_pointer_listener, state);
-    } else if (!has_pointer && state->wl_pointer != NULL) {
-        wl_pointer_destroy(state->wl_pointer);
-        state->wl_pointer = NULL;
-        zwp_relative_pointer_v1_destroy(state->zwp_relative_pointer);
-        state->zwp_relative_pointer = NULL;
+    if (has_pointer && STATE.wl_pointer == NULL) {
+        STATE.wl_pointer = wl_seat_get_pointer(wl_seat);
+        wl_pointer_add_listener(STATE.wl_pointer, &wl_pointer_listener, NULL);
+        STATE.zwp_relative_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(STATE.relative_pointer_manager, STATE.wl_pointer);
+        zwp_relative_pointer_v1_add_listener(STATE.zwp_relative_pointer, &zwp_relative_pointer_listener, NULL);
+    } else if (!has_pointer && STATE.wl_pointer != NULL) {
+        wl_pointer_destroy(STATE.wl_pointer);
+        STATE.wl_pointer = NULL;
+        zwp_relative_pointer_v1_destroy(STATE.zwp_relative_pointer);
+        STATE.zwp_relative_pointer = NULL;
     }
 
     bool has_keyboard = capabilities & WL_SEAT_CAPABILITY_KEYBOARD;
-    if (has_keyboard && state->wl_keyboard == NULL) {
-        state->wl_keyboard = wl_seat_get_keyboard(wl_seat);
-        wl_keyboard_add_listener(state->wl_keyboard, &wl_keyboard_listener, state);
-    } else if (!has_keyboard && state->wl_keyboard != NULL) {
-        wl_keyboard_destroy(state->wl_keyboard);
-        state->wl_keyboard = NULL;
+    if (has_keyboard && STATE.wl_keyboard == NULL) {
+        STATE.wl_keyboard = wl_seat_get_keyboard(wl_seat);
+        wl_keyboard_add_listener(STATE.wl_keyboard, &wl_keyboard_listener, NULL);
+    } else if (!has_keyboard && STATE.wl_keyboard != NULL) {
+        wl_keyboard_destroy(STATE.wl_keyboard);
+        STATE.wl_keyboard = NULL;
     }
 }
 
@@ -494,21 +476,20 @@ const struct wl_seat_listener wl_seat_listener = {
 };
 
 void wl_registry_global(void *data, struct wl_registry *wl_registry, uint32_t name, const char *interface, uint32_t version) {
-    struct wwl_state *state = data;
     if (strcmp(interface, wl_compositor_interface.name) == 0) {
-        state->wl_compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, version);
+        STATE.wl_compositor = wl_registry_bind(wl_registry, name, &wl_compositor_interface, version);
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
-        state->wl_shm = wl_registry_bind(wl_registry, name, &wl_shm_interface, version);
+        STATE.wl_shm = wl_registry_bind(wl_registry, name, &wl_shm_interface, version);
     } else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
-        state->xdg_wm_base = wl_registry_bind(wl_registry, name, &xdg_wm_base_interface, version);
-        xdg_wm_base_add_listener(state->xdg_wm_base, &xdg_wm_base_listener, state);
+        STATE.xdg_wm_base = wl_registry_bind(wl_registry, name, &xdg_wm_base_interface, version);
+        xdg_wm_base_add_listener(STATE.xdg_wm_base, &xdg_wm_base_listener, NULL);
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        state->wl_seat = wl_registry_bind(wl_registry, name, &wl_seat_interface, version);
-        wl_seat_add_listener(state->wl_seat, &wl_seat_listener, state);
+        STATE.wl_seat = wl_registry_bind(wl_registry, name, &wl_seat_interface, version);
+        wl_seat_add_listener(STATE.wl_seat, &wl_seat_listener, NULL);
     } else if (strcmp(interface, zwp_pointer_constraints_v1_interface.name) == 0) {
-        state->pointer_constraints = wl_registry_bind(wl_registry, name, &zwp_pointer_constraints_v1_interface, version);
+        STATE.pointer_constraints = wl_registry_bind(wl_registry, name, &zwp_pointer_constraints_v1_interface, version);
     } else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
-        state->relative_pointer_manager = wl_registry_bind(wl_registry, name, &zwp_relative_pointer_manager_v1_interface, version);
+        STATE.relative_pointer_manager = wl_registry_bind(wl_registry, name, &zwp_relative_pointer_manager_v1_interface, version);
     }
 }
 
@@ -520,45 +501,50 @@ const struct wl_registry_listener wl_registry_listener = {
     .global_remove = wl_registry_global_remove,
 };
 
-struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int height, const char *title) {
-    struct wwl_state *state = calloc(1, sizeof(struct wwl_state));
-    memset(state, 0, sizeof(struct wwl_state));
-    state->running = true;
-    state->render_mode = render_mode;
-    state->width = width;
-    state->height = height;
-    state->target_frame_time = 0;
+bool wwl_init(enum wwl_render_mode render_mode, int width, int height, const char *title) {
+    if (STATE.initialized) {
+        fprintf(stderr, "[ERROR] wwl already initialized\n");
+        return false;
+    }
 
-    state->wl_display = wl_display_connect(NULL);
-    state->wl_registry = wl_display_get_registry(state->wl_display);
-    wl_registry_add_listener(state->wl_registry, &wl_registry_listener, state);
-    wl_display_roundtrip(state->wl_display);
+    memset(&STATE, 0, sizeof(struct wwl_state));
+    STATE.initialized = true;
+    STATE.running = true;
+    STATE.render_mode = render_mode;
+    STATE.width = width;
+    STATE.height = height;
+    STATE.target_frame_time = 0;
 
-    state->wl_surface = wl_compositor_create_surface(state->wl_compositor);
-    state->xdg_surface = xdg_wm_base_get_xdg_surface(state->xdg_wm_base, state->wl_surface);
-    xdg_surface_add_listener(state->xdg_surface, &xdg_surface_listener, state);
-    state->xdg_toplevel = xdg_surface_get_toplevel(state->xdg_surface);
-    xdg_toplevel_add_listener(state->xdg_toplevel, &xdg_toplevel_listener, state);
-    xdg_toplevel_set_title(state->xdg_toplevel, title);
-    xdg_toplevel_set_app_id(state->xdg_toplevel, title);
-    wl_surface_commit(state->wl_surface);
+    STATE.wl_display = wl_display_connect(NULL);
+    STATE.wl_registry = wl_display_get_registry(STATE.wl_display);
+    wl_registry_add_listener(STATE.wl_registry, &wl_registry_listener, NULL);
+    wl_display_roundtrip(STATE.wl_display);
 
-    if (state->render_mode == WWL_MODE_SOFTWARE) {
-        state->stride = width * 4;
+    STATE.wl_surface = wl_compositor_create_surface(STATE.wl_compositor);
+    STATE.xdg_surface = xdg_wm_base_get_xdg_surface(STATE.xdg_wm_base, STATE.wl_surface);
+    xdg_surface_add_listener(STATE.xdg_surface, &xdg_surface_listener, NULL);
+    STATE.xdg_toplevel = xdg_surface_get_toplevel(STATE.xdg_surface);
+    xdg_toplevel_add_listener(STATE.xdg_toplevel, &xdg_toplevel_listener, NULL);
+    xdg_toplevel_set_title(STATE.xdg_toplevel, title);
+    xdg_toplevel_set_app_id(STATE.xdg_toplevel, title);
+    wl_surface_commit(STATE.wl_surface);
 
-        state->shm_size = state->stride * height;
-        state->shm_fd = create_shm_file(state->shm_size);
-        state->shm_data = mmap(NULL, state->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, state->shm_fd, 0);
-        if (state->shm_data == MAP_FAILED) {
-            fprintf(stderr, "[ERROR] failed to map shm data. fd: (%d)\n", state->shm_fd);
+    if (STATE.render_mode == WWL_MODE_SOFTWARE) {
+        STATE.stride = width * 4;
+
+        STATE.shm_size = STATE.stride * height;
+        STATE.shm_fd = create_shm_file(STATE.shm_size);
+        STATE.shm_data = mmap(NULL, STATE.shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, STATE.shm_fd, 0);
+        if (STATE.shm_data == MAP_FAILED) {
+            fprintf(stderr, "[ERROR] failed to map shm data. fd: (%d)\n", STATE.shm_fd);
             goto error;
         }
 
-        state->draw_buffer = malloc(state->shm_size);
+        STATE.draw_buffer = malloc(STATE.shm_size);
 
-        state->wl_shm_pool = wl_shm_create_pool(state->wl_shm, state->shm_fd, state->shm_size);
-        state->wl_buffer = wl_shm_pool_create_buffer(state->wl_shm_pool, 0, state->width, state->height, state->stride, WL_SHM_FORMAT_ARGB8888);
-    } else if (state->render_mode == WWL_MODE_OPENGL) {
+        STATE.wl_shm_pool = wl_shm_create_pool(STATE.wl_shm, STATE.shm_fd, STATE.shm_size);
+        STATE.wl_buffer = wl_shm_pool_create_buffer(STATE.wl_shm_pool, 0, STATE.width, STATE.height, STATE.stride, WL_SHM_FORMAT_ARGB8888);
+    } else if (STATE.render_mode == WWL_MODE_OPENGL) {
         // get egl function pointers
         PFNEGLGETPLATFORMDISPLAYEXTPROC eglGetPlatformDisplayEXT = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
         if (!eglGetPlatformDisplayEXT) {
@@ -572,12 +558,12 @@ struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int heig
         }
 
         // get egl display connection
-        state->egl_display = eglGetPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_EXT, state->wl_display, NULL);
-        if (state->egl_display == EGL_NO_DISPLAY) {
+        STATE.egl_display = eglGetPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_EXT, STATE.wl_display, NULL);
+        if (STATE.egl_display == EGL_NO_DISPLAY) {
             fprintf(stderr, "[ERROR] eglGetPlatformDisplay error: 0x%x\n", eglGetError());
             goto error;
         }
-        if (!eglInitialize(state->egl_display, NULL, NULL)) {
+        if (!eglInitialize(STATE.egl_display, NULL, NULL)) {
             fprintf(stderr, "[ERROR] eglInitialize error: 0x%x\n", eglGetError());
             goto error;
         }
@@ -595,7 +581,7 @@ struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int heig
             EGL_NONE
         };
         EGLint num_config;
-        if (!eglChooseConfig(state->egl_display, config_attribs, &state->egl_config, 1, &num_config) || num_config == 0) {
+        if (!eglChooseConfig(STATE.egl_display, config_attribs, &STATE.egl_config, 1, &num_config) || num_config == 0) {
             fprintf(stderr, "[ERROR] eglChooseConfig error: 0x%x\n", eglGetError());
             goto error;
         }
@@ -608,26 +594,26 @@ struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int heig
             EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
             EGL_NONE
         };
-        state->egl_context = eglCreateContext(state->egl_display, state->egl_config, EGL_NO_CONTEXT, context_attribs);
-        if (state->egl_context == EGL_NO_CONTEXT) {
+        STATE.egl_context = eglCreateContext(STATE.egl_display, STATE.egl_config, EGL_NO_CONTEXT, context_attribs);
+        if (STATE.egl_context == EGL_NO_CONTEXT) {
             fprintf(stderr, "[ERROR] eglCreateContext error: 0x%x\n", eglGetError());
             goto error;
         }
 
         // create egl window surface
-        state->wl_egl_window = wl_egl_window_create(state->wl_surface, width, height);
-        if (!state->wl_egl_window) {
+        STATE.wl_egl_window = wl_egl_window_create(STATE.wl_surface, width, height);
+        if (!STATE.wl_egl_window) {
             fprintf(stderr, "[ERROR] eglCreatePlatformWindowSurface error: 0x%x\n", eglGetError());
             goto error;
         }
-        state->egl_surface = eglCreatePlatformWindowSurfaceEXT(state->egl_display, state->egl_config, state->wl_egl_window, NULL);
-        if (state->egl_surface == EGL_NO_SURFACE) {
+        STATE.egl_surface = eglCreatePlatformWindowSurfaceEXT(STATE.egl_display, STATE.egl_config, STATE.wl_egl_window, NULL);
+        if (STATE.egl_surface == EGL_NO_SURFACE) {
             fprintf(stderr, "[ERROR] eglCreatePlatformWindowSurface error: 0x%x\n", eglGetError());
             goto error;
         }
 
         // connect the context to the surface
-        if (!eglMakeCurrent(state->egl_display, state->egl_surface, state->egl_surface, state->egl_context)) {
+        if (!eglMakeCurrent(STATE.egl_display, STATE.egl_surface, STATE.egl_surface, STATE.egl_context)) {
             fprintf(stderr, "[ERROR] eglMakeCurrent error: 0x%x\n", eglGetError());
             goto error;
         }
@@ -643,54 +629,54 @@ struct wwl_state* wwl_init(enum wwl_render_mode render_mode, int width, int heig
         cursor_size = xcursor_size;
     }
 
-    state->wl_cursor_theme = wl_cursor_theme_load(xcursor_theme, cursor_size, state->wl_shm);
-    state->cursor_surface = wl_compositor_create_surface(state->wl_compositor);
-    wwl_set_cursor(state, "default");
+    STATE.wl_cursor_theme = wl_cursor_theme_load(xcursor_theme, cursor_size, STATE.wl_shm);
+    STATE.cursor_surface = wl_compositor_create_surface(STATE.wl_compositor);
+    wwl_set_cursor("default");
 
-    wl_display_roundtrip(state->wl_display);
+    wl_display_roundtrip(STATE.wl_display);
 
-    return state;
+    return true;
 
 error:
-    wwl_close(state);
-    return NULL;
+    wwl_close();
+    return false;
 }
 
-int wwl_update(struct wwl_state *state) {
-    if (!state->running) {
+int wwl_update() {
+    if (!STATE.running) {
         return 0;
     }
 
-    clock_gettime(CLOCK_MONOTONIC_RAW, &state->frame_start);
+    clock_gettime(CLOCK_MONOTONIC_RAW, &STATE.frame_start);
 
-    while (wl_display_prepare_read(state->wl_display) != 0) {
-        wl_display_dispatch_pending(state->wl_display);
+    while (wl_display_prepare_read(STATE.wl_display) != 0) {
+        wl_display_dispatch_pending(STATE.wl_display);
     }
-    wl_display_flush(state->wl_display);
-    wl_display_read_events(state->wl_display);
-    wl_display_dispatch_pending(state->wl_display);
+    wl_display_flush(STATE.wl_display);
+    wl_display_read_events(STATE.wl_display);
+    wl_display_dispatch_pending(STATE.wl_display);
 
     return 1;
 }
 
-void wwl_update_end(struct wwl_state *state) {
-    state->mouse_motion_x = 0;
-    state->mouse_motion_y = 0;
-    state->mouse_scroll_x = 0;
-    state->mouse_scroll_y = 0;
+void wwl_update_end() {
+    STATE.mouse_motion_x = 0;
+    STATE.mouse_motion_y = 0;
+    STATE.mouse_scroll_x = 0;
+    STATE.mouse_scroll_y = 0;
 
-    state->previous_mouse_button_state = state->mouse_button_state;
+    STATE.previous_mouse_button_state = STATE.mouse_button_state;
     for (int i = 0; i < MAX_KEY_COUNT; i++) {
-        state->previous_key_states[i] = state->key_states[i];
+        STATE.previous_key_states[i] = STATE.key_states[i];
     }
 
-    commit_frame(state);
-    wl_display_roundtrip(state->wl_display);
+    commit_frame();
+    wl_display_roundtrip(STATE.wl_display);
 
-    clock_gettime(CLOCK_MONOTONIC_RAW, &state->frame_end);
-    state->frame_time = (state->frame_end.tv_sec - state->frame_start.tv_sec) + (state->frame_end.tv_nsec - state->frame_start.tv_nsec) / 1000000000.0;
-    if (state->frame_time < state->target_frame_time) {
-        double sleep_seconds = state->target_frame_time - state->frame_time;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &STATE.frame_end);
+    STATE.frame_time = (STATE.frame_end.tv_sec - STATE.frame_start.tv_sec) + (STATE.frame_end.tv_nsec - STATE.frame_start.tv_nsec) / 1000000000.0;
+    if (STATE.frame_time < STATE.target_frame_time) {
+        double sleep_seconds = STATE.target_frame_time - STATE.frame_time;
         time_t sec = sleep_seconds;
         long nsec = (sleep_seconds - sec) * 1000000000L;
         struct timespec req;
@@ -699,113 +685,113 @@ void wwl_update_end(struct wwl_state *state) {
         while (nanosleep(&req, &req) == -1) continue;
     }
 
-    clock_gettime(CLOCK_MONOTONIC_RAW, &state->frame_end);
-    state->frame_time = (state->frame_end.tv_sec - state->frame_start.tv_sec) + (state->frame_end.tv_nsec - state->frame_start.tv_nsec) / 1000000000.0;
-    // fprintf(stderr, "fps: %f\n", 1.0 / state->frame_time);
+    clock_gettime(CLOCK_MONOTONIC_RAW, &STATE.frame_end);
+    STATE.frame_time = (STATE.frame_end.tv_sec - STATE.frame_start.tv_sec) + (STATE.frame_end.tv_nsec - STATE.frame_start.tv_nsec) / 1000000000.0;
+    // fprintf(stderr, "fps: %f\n", 1.0 / STATE.frame_time);
 }
 
-void wwl_close(struct wwl_state *state) {
-    if (state->render_mode == WWL_MODE_SOFTWARE) {
-        munmap(state->shm_data, state->shm_size);
-        close(state->shm_fd);
-        wl_shm_pool_destroy(state->wl_shm_pool);
-        wl_buffer_destroy(state->wl_buffer);
-        free(state->draw_buffer);
-    } else if (state->render_mode == WWL_MODE_OPENGL) {
-        eglTerminate(state->egl_display);
-        wl_egl_window_destroy(state->wl_egl_window);
+void wwl_close() {
+    if (STATE.render_mode == WWL_MODE_SOFTWARE) {
+        munmap(STATE.shm_data, STATE.shm_size);
+        close(STATE.shm_fd);
+        wl_shm_pool_destroy(STATE.wl_shm_pool);
+        wl_buffer_destroy(STATE.wl_buffer);
+        free(STATE.draw_buffer);
+    } else if (STATE.render_mode == WWL_MODE_OPENGL) {
+        eglTerminate(STATE.egl_display);
+        wl_egl_window_destroy(STATE.wl_egl_window);
     }
 
-    zwp_relative_pointer_v1_destroy(state->zwp_relative_pointer);
-    zwp_relative_pointer_manager_v1_destroy(state->relative_pointer_manager);
-    if (state->zwp_confined_pointer != NULL) {
-        zwp_confined_pointer_v1_destroy(state->zwp_confined_pointer);
+    zwp_relative_pointer_v1_destroy(STATE.zwp_relative_pointer);
+    zwp_relative_pointer_manager_v1_destroy(STATE.relative_pointer_manager);
+    if (STATE.zwp_confined_pointer != NULL) {
+        zwp_confined_pointer_v1_destroy(STATE.zwp_confined_pointer);
     }
-    zwp_pointer_constraints_v1_destroy(state->pointer_constraints);
-    wl_pointer_destroy(state->wl_pointer);
-    wl_cursor_theme_destroy(state->wl_cursor_theme);
+    zwp_pointer_constraints_v1_destroy(STATE.pointer_constraints);
+    wl_pointer_destroy(STATE.wl_pointer);
+    wl_cursor_theme_destroy(STATE.wl_cursor_theme);
 
-    wl_keyboard_destroy(state->wl_keyboard);
+    wl_keyboard_destroy(STATE.wl_keyboard);
 
-    xdg_toplevel_destroy(state->xdg_toplevel);
-    xdg_surface_destroy(state->xdg_surface);
-    wl_surface_destroy(state->wl_surface);
+    xdg_toplevel_destroy(STATE.xdg_toplevel);
+    xdg_surface_destroy(STATE.xdg_surface);
+    wl_surface_destroy(STATE.wl_surface);
 
-    xdg_wm_base_destroy(state->xdg_wm_base);
-    wl_seat_destroy(state->wl_seat);
-    wl_compositor_destroy(state->wl_compositor);
-    wl_shm_destroy(state->wl_shm);
-    wl_registry_destroy(state->wl_registry);
-    wl_display_disconnect(state->wl_display);
+    xdg_wm_base_destroy(STATE.xdg_wm_base);
+    wl_seat_destroy(STATE.wl_seat);
+    wl_compositor_destroy(STATE.wl_compositor);
+    wl_shm_destroy(STATE.wl_shm);
+    wl_registry_destroy(STATE.wl_registry);
+    wl_display_disconnect(STATE.wl_display);
 
-    free(state);
-    state = NULL;
+    STATE.running = false;
+    STATE.initialized = false;
 }
 
-void wwl_set_resize_callback(struct wwl_state *state, wwl_resize_callback_t callback) {
-    state->resize_callback_func = callback;
+void wwl_set_resize_callback(wwl_resize_callback_t callback) {
+    STATE.resize_callback_func = callback;
 }
 
 void wwl_gl_get_proc_address(const char *name) {
     eglGetProcAddress(name);
 }
 
-void wwl_set_fps(struct wwl_state *state, int fps) {
+void wwl_set_fps(int fps) {
     if (fps <= 0) {
-        state->target_frame_time = 0;
+        STATE.target_frame_time = 0;
         return;
     }
 
-    state->target_frame_time = (1.0 / fps);
-    fprintf(stderr, "target frame time: %f\n", state->target_frame_time);
+    STATE.target_frame_time = (1.0 / fps);
+    fprintf(stderr, "target frame time: %f\n", STATE.target_frame_time);
 }
 
-double wwl_get_deltatime(struct wwl_state *state) {
-    return state->frame_time;
+double wwl_get_deltatime() {
+    return STATE.frame_time;
 }
 
-void wwl_set_min_size(struct wwl_state *state, int32_t width, int32_t height) {
-    xdg_toplevel_set_min_size(state->xdg_toplevel, width, height);
-    wl_surface_commit(state->wl_surface);
+void wwl_set_min_size(int32_t width, int32_t height) {
+    xdg_toplevel_set_min_size(STATE.xdg_toplevel, width, height);
+    wl_surface_commit(STATE.wl_surface);
 }
 
-void wwl_set_max_size(struct wwl_state *state, int32_t width, int32_t height) {
-    xdg_toplevel_set_max_size(state->xdg_toplevel, width, height);
-    wl_surface_commit(state->wl_surface);
+void wwl_set_max_size(int32_t width, int32_t height) {
+    xdg_toplevel_set_max_size(STATE.xdg_toplevel, width, height);
+    wl_surface_commit(STATE.wl_surface);
 }
 
-void wwl_set_title(struct wwl_state *state, const char *title) {
-    xdg_toplevel_set_title(state->xdg_toplevel, title);
+void wwl_set_title(const char *title) {
+    xdg_toplevel_set_title(STATE.xdg_toplevel, title);
 }
 
-void wwl_clear_background(struct wwl_state *state, uint32_t color) {
-    if (state->render_mode != WWL_MODE_SOFTWARE) {
+void wwl_clear_background(uint32_t color) {
+    if (STATE.render_mode != WWL_MODE_SOFTWARE) {
         fprintf(stderr, "[ERROR] drawing functions are not supported in non-software render modes\n");
         return;
     }
 
-    for (int y = 0; y < state->height; y++) {
-        for (int x = 0; x < state->width; x++) {
-            state->draw_buffer[y * state->width + x] = color;
+    for (int y = 0; y < STATE.height; y++) {
+        for (int x = 0; x < STATE.width; x++) {
+            STATE.draw_buffer[y * STATE.width + x] = color;
         }
     }
 }
 
-void wwl_draw_pixel(struct wwl_state *state, int x, int y, uint32_t pixel) {
-    if (state->render_mode != WWL_MODE_SOFTWARE) {
+void wwl_draw_pixel(int x, int y, uint32_t pixel) {
+    if (STATE.render_mode != WWL_MODE_SOFTWARE) {
         fprintf(stderr, "[ERROR] drawing functions are not supported in non-software render modes\n");
         return;
     }
 
-    if (x >= state->width || x < 0 || y >= state->height || y < 0) {
+    if (x >= STATE.width || x < 0 || y >= STATE.height || y < 0) {
         return;
     }
 
-    state->draw_buffer[y * state->width + x] = pixel;
+    STATE.draw_buffer[y * STATE.width + x] = pixel;
 }
 
-void wwl_draw_rect(struct wwl_state *state, int x, int y, int width, int height, uint32_t color) {
-    if (state->render_mode != WWL_MODE_SOFTWARE) {
+void wwl_draw_rect(int x, int y, int width, int height, uint32_t color) {
+    if (STATE.render_mode != WWL_MODE_SOFTWARE) {
         fprintf(stderr, "[ERROR] drawing functions are not supported in non-software render modes\n");
         return;
     }
@@ -814,118 +800,118 @@ void wwl_draw_rect(struct wwl_state *state, int x, int y, int width, int height,
         if (loop_y < 0) {
             continue;
         }
-        if (loop_y >= state->height) {
+        if (loop_y >= STATE.height) {
             return;
         }
         for (int loop_x = x; loop_x < x + width; loop_x++) {
             if (loop_x < 0) {
                 continue;
             }
-            if (loop_x >= state->width) {
+            if (loop_x >= STATE.width) {
                 break;
             }
 
-            state->draw_buffer[loop_y * state->width + loop_x] = color;
+            STATE.draw_buffer[loop_y * STATE.width + loop_x] = color;
         }
     }
 }
 
-void wwl_set_cursor(struct wwl_state *state, const char *cursor) {
+void wwl_set_cursor(const char *cursor) {
     if (cursor == NULL) {
-        wl_surface_attach(state->cursor_surface, NULL, 0, 0);
+        wl_surface_attach(STATE.cursor_surface, NULL, 0, 0);
 
-        state->cursor_hotspot_x = 0;
-        state->cursor_hotspot_y = 0;
+        STATE.cursor_hotspot_x = 0;
+        STATE.cursor_hotspot_y = 0;
     } else {
-        struct wl_cursor *cur = wl_cursor_theme_get_cursor(state->wl_cursor_theme, cursor);
+        struct wl_cursor *cur = wl_cursor_theme_get_cursor(STATE.wl_cursor_theme, cursor);
         if (cur == NULL) {
             fprintf(stderr, "failed to get cursor '%s'\n", cursor);
             return;
         }
         struct wl_buffer *buf = wl_cursor_image_get_buffer(cur->images[0]);
 
-        wl_surface_attach(state->cursor_surface, buf, 0, 0);
+        wl_surface_attach(STATE.cursor_surface, buf, 0, 0);
 
-        state->cursor_hotspot_x = cur->images[0]->hotspot_x;
-        state->cursor_hotspot_y = cur->images[0]->hotspot_y;
+        STATE.cursor_hotspot_x = cur->images[0]->hotspot_x;
+        STATE.cursor_hotspot_y = cur->images[0]->hotspot_y;
     }
 
-    wl_surface_damage(state->cursor_surface, 0, 0, INT32_MAX, INT32_MAX);
-    wl_surface_commit(state->cursor_surface);
+    wl_surface_damage(STATE.cursor_surface, 0, 0, INT32_MAX, INT32_MAX);
+    wl_surface_commit(STATE.cursor_surface);
 
-    if (state->pointer_active) {
-        wl_pointer_set_cursor(state->wl_pointer, state->pointer_serial, state->cursor_surface, state->cursor_hotspot_x, state->cursor_hotspot_y);
-    }
-}
-
-void wwl_lock_cursor(struct wwl_state *state) {
-    if (state->zwp_confined_pointer == NULL) {
-        state->zwp_confined_pointer = zwp_pointer_constraints_v1_confine_pointer(state->pointer_constraints, state->wl_surface, state->wl_pointer, NULL, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+    if (STATE.pointer_active) {
+        wl_pointer_set_cursor(STATE.wl_pointer, STATE.pointer_serial, STATE.cursor_surface, STATE.cursor_hotspot_x, STATE.cursor_hotspot_y);
     }
 }
 
-void wwl_unlock_cursor(struct wwl_state *state) {
-    if (state->zwp_confined_pointer != NULL) {
-        zwp_confined_pointer_v1_destroy(state->zwp_confined_pointer);
-        state->zwp_confined_pointer = NULL;
+void wwl_lock_cursor() {
+    if (STATE.zwp_confined_pointer == NULL) {
+        STATE.zwp_confined_pointer = zwp_pointer_constraints_v1_confine_pointer(STATE.pointer_constraints, STATE.wl_surface, STATE.wl_pointer, NULL, ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
     }
 }
 
-double wwl_get_mouse_x(struct wwl_state *state) {
-    return state->mouse_x;
+void wwl_unlock_cursor() {
+    if (STATE.zwp_confined_pointer != NULL) {
+        zwp_confined_pointer_v1_destroy(STATE.zwp_confined_pointer);
+        STATE.zwp_confined_pointer = NULL;
+    }
 }
 
-double wwl_get_mouse_y(struct wwl_state *state) {
-    return state->mouse_y;
+double wwl_get_mouse_x() {
+    return STATE.mouse_x;
 }
 
-double wwl_get_mouse_motion_x(struct wwl_state *state) {
-    return state->mouse_motion_x;
-}
-double wwl_get_mouse_motion_y(struct wwl_state *state) {
-    return state->mouse_motion_y;
+double wwl_get_mouse_y() {
+    return STATE.mouse_y;
 }
 
-double wwl_get_mouse_scroll_x(struct wwl_state *state) {
-    return state->mouse_scroll_x;
+double wwl_get_mouse_motion_x() {
+    return STATE.mouse_motion_x;
+}
+double wwl_get_mouse_motion_y() {
+    return STATE.mouse_motion_y;
 }
 
-double wwl_get_mouse_scroll_y(struct wwl_state *state) {
-    return state->mouse_scroll_y;
+double wwl_get_mouse_scroll_x() {
+    return STATE.mouse_scroll_x;
 }
 
-bool wwl_is_button_pressed(struct wwl_state *state, uint32_t button) {
-    return (state->previous_mouse_button_state & button) == 0 && (state->mouse_button_state & button);
+double wwl_get_mouse_scroll_y() {
+    return STATE.mouse_scroll_y;
 }
 
-bool wwl_is_button_down(struct wwl_state *state, uint32_t button) {
-    return state->mouse_button_state & button;
+bool wwl_is_button_pressed(uint32_t button) {
+    return (STATE.previous_mouse_button_state & button) == 0 && (STATE.mouse_button_state & button);
 }
 
-bool wwl_is_button_released(struct wwl_state *state, uint32_t button) {
-    return (state->previous_mouse_button_state & button) && (state->mouse_button_state & button) == 0;
+bool wwl_is_button_down(uint32_t button) {
+    return STATE.mouse_button_state & button;
 }
 
-bool wwl_is_key_pressed(struct wwl_state *state, uint32_t key) {
+bool wwl_is_button_released(uint32_t button) {
+    return (STATE.previous_mouse_button_state & button) && (STATE.mouse_button_state & button) == 0;
+}
+
+bool wwl_is_key_pressed(uint32_t key) {
     if (key >= MAX_KEY_COUNT) {
         return false;
     }
 
-    return state->key_states[key] && !state->previous_key_states[key];
+    return STATE.key_states[key] && !STATE.previous_key_states[key];
 }
 
-bool wwl_is_key_down(struct wwl_state *state, uint32_t key) {
+bool wwl_is_key_down(uint32_t key) {
     if (key >= MAX_KEY_COUNT) {
         return false;
     }
 
-    return state->key_states[key];
+    return STATE.key_states[key];
 }
 
-bool wwl_is_key_released(struct wwl_state *state, uint32_t key) {
+bool wwl_is_key_released(uint32_t key) {
     if (key >= MAX_KEY_COUNT) {
         return false;
     }
 
-    return !state->key_states[key] && state->previous_key_states[key];
+    return !STATE.key_states[key] && STATE.previous_key_states[key];
 }
